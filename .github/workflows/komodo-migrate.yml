@@ -8,13 +8,14 @@ jobs:
       KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
       KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
     steps:
+      - run: pip install PyYAML==6.0.2
       - run: |
           python - <<'PY'
           import json
           import os
-          import re
           from urllib.error import HTTPError
           from urllib.request import Request, urlopen
+          import yaml
 
           def call(endpoint, action, params):
               request = Request(
@@ -39,19 +40,20 @@ jobs:
           if len(matches) != 1 or not stack["config"].get("files_on_host"):
               raise SystemExit("Expected one server-side docker-compose.yml")
           compose = matches[0]
-          contents, count = re.subn(
-              r"(?m)^(  auctioneer-bot:[^\n]*\n(?:    #[^\n]*\n)*)    build: \.[ \t]*$",
-              r"\g<1>    image: ghcr.io/dionis404/auctioneer-bot:latest\n    pull_policy: always",
-              compose["contents"],
-          )
-          if count != 1:
-              raise SystemExit("Expected a single build: . in auctioneer-bot service")
-          update = call("write", "WriteStackFileContents", {
-              "stack": stack_name, "file_path": compose["path"], "contents": contents,
-          })
-          if not update.get("success"):
-              raise SystemExit("Komodo did not confirm the Compose write")
-          print("Compose write accepted")
+          document = yaml.safe_load(compose["contents"])
+          service = document["services"][stack_name]
+          image = "ghcr.io/dionis404/auctioneer-bot:latest"
+          if "build" in service or service.get("image") != image or service.get("pull_policy") != "always":
+              service.pop("build", None)
+              service["image"] = image
+              service["pull_policy"] = "always"
+              update = call("write", "WriteStackFileContents", {
+                  "stack": stack_name, "file_path": compose["path"],
+                  "contents": yaml.safe_dump(document, sort_keys=False),
+              })
+              if not update.get("success"):
+                  raise SystemExit("Komodo did not confirm the Compose write")
+              print("Compose write accepted")
           update = call("execute", "DeployStack", {"stack": stack_name})
           if not update.get("success"):
               raise SystemExit("Komodo did not accept the deployment")
