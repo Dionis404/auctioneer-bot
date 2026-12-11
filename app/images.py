@@ -24,6 +24,38 @@ KNOWN_ITEM_OVERRIDES = {
 }
 
 
+async def get_item_effects(
+    pool: Pool, item_name: str, item_type: str
+) -> tuple[list[str], list[str]]:
+    """Human-readable effect descriptions for an item, Russian preferred.
+
+    Returns (buffs, debuffs). Both empty means the item is pure decor.
+    """
+    rows = await pool.fetch(
+        """
+        SELECT short_description_ru, short_description, is_debuff
+        FROM sfl_buffs
+        WHERE item_id = $1 AND item_type = $2
+        ORDER BY id
+        """,
+        item_name,
+        item_type,
+    )
+    buffs: list[str] = []
+    debuffs: list[str] = []
+    for row in rows:
+        description = (row["short_description_ru"] or "").strip()
+        if not description:
+            description = (row["short_description"] or "").strip()
+        if not description:
+            continue
+        if row["is_debuff"]:
+            debuffs.append(description)
+        else:
+            buffs.append(description)
+    return buffs, debuffs
+
+
 async def get_item_image(pool: Pool, item_name: str, item_type: str) -> str:
     override = KNOWN_ITEM_OVERRIDES.get((item_name, item_type))
     if override:

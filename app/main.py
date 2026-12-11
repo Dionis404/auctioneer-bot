@@ -3,7 +3,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.client.default import DefaultBotProperties
@@ -14,10 +14,7 @@ from app.config import load_config
 from app.db import create_pool, run_migrations
 from app.handlers import commands, fallback
 from app.image_compose import close_client as close_image_client
-from app.jobs.auctions import (
-    refresh_auctions_job,
-    resend_missing_results_notifications,
-)
+from app.jobs.auctions import refresh_auctions_job
 from app.llm_flavor import close_client as close_llm_client
 
 logging.basicConfig(
@@ -49,6 +46,12 @@ async def main() -> None:
     dispatcher["config"] = config
     dispatcher["db_pool"] = pool
 
+    if config.notify_topic_id is not None:
+        dispatcher.message.filter(
+            F.chat.id == config.notify_chat_id,
+            F.message_thread_id == config.notify_topic_id,
+        )
+
     dispatcher.include_router(commands.router)
     dispatcher.include_router(fallback.router)
     dispatcher.errors.register(fallback.handle_error)
@@ -56,27 +59,13 @@ async def main() -> None:
     scheduler = AsyncIOScheduler()
     dispatcher["scheduler"] = scheduler
 
-    # Список аукционов и результаты собирает sfl-collector; бот раз в час
-    # перечитывает БД и перепланирует уведомления (подхват новых аукционов).
     scheduler.add_job(
         refresh_auctions_job,
         trigger="interval",
-        hours=1,
+        minutes=1,
         id="refresh_auctions_job",
         replace_existing=True,
         args=(bot, pool, scheduler, config),
-        next_run_time=datetime.now(timezone.utc),
-    )
-
-    # Страховка: досылка уведомлений о результатах, если штатная цепочка
-    # ретраев не дождалась их появления в БД (см. jobs/auctions.py).
-    scheduler.add_job(
-        resend_missing_results_notifications,
-        trigger="interval",
-        minutes=10,
-        id="resend_missing_results_notifications",
-        replace_existing=True,
-        args=(bot, pool, config),
         next_run_time=datetime.now(timezone.utc),
     )
 

@@ -9,6 +9,7 @@ from app.jobs.notifications import (
     _as_photo_input,
     delete_notification,
     format_bid,
+    format_item_effects,
     format_item_hashtag,
     format_msk_time,
     send_admin_alert,
@@ -77,18 +78,46 @@ def test_format_item_hashtag_strips_punctuation():
     assert format_item_hashtag("Genie's Lamp!") == "#GenieSLamp"
 
 
+def test_format_item_effects_joins_multiple_buffs():
+    assert format_item_effects("Chef Apron", "wearable", ["+20% к прибыли", "+0.1 урожая"], []) == (
+        "⚡ Бонус: +20% к прибыли; +0.1 урожая"
+    )
+
+
+def test_format_item_effects_shows_debuffs_on_separate_line():
+    assert format_item_effects(
+        "Devil Wings", "wearable", ["+20% к прибыли"], ["-50% к скорости"]
+    ) == "⚡ Бонус: +20% к прибыли\n⛔ Штраф: -50% к скорости"
+
+
+def test_format_item_effects_marks_decor_when_empty():
+    assert format_item_effects("Corn Onesie", "wearable", [], []) == (
+        "🎀 Декор — бонусов нет"
+    )
+
+
+def test_format_item_effects_skips_pets_and_buds():
+    assert format_item_effects("Pet", "nft", [], []) == ""
+    assert format_item_effects("Pet", "nft", ["+10% к удаче"], []) == ""
+    assert format_item_effects("Bud", "nft", [], []) == ""
+
+
 class FakeAuctionPool:
     """Fake pool for send_reminder / send_started, backed by an auctions row."""
 
-    def __init__(self, row, sprite_row=None):
+    def __init__(self, row, sprite_row=None, buff_rows=None):
         self._row = row
         self._sprite_row = sprite_row
+        self._buff_rows = buff_rows or []
         self.executed = []
 
     async def fetchrow(self, query, *args):
         if "sfl_items" in query:
             return self._sprite_row
         return self._row
+
+    async def fetch(self, query, *args):
+        return self._buff_rows
 
     async def execute(self, query, *args):
         self.executed.append((query, args))
@@ -153,6 +182,99 @@ async def test_send_reminder_sfl_flag_true(monkeypatch):
 
     text = bot.send_photo.await_args.kwargs["caption"]
     assert "Ставка: Flower" in text
+
+
+def _buff_row(ru, en=None, is_debuff=False):
+    return {"short_description_ru": ru, "short_description": en, "is_debuff": is_debuff}
+
+
+async def test_send_reminder_includes_buff_line(monkeypatch):
+    _patch_notify_chat_id(monkeypatch, 555)
+
+    bot = AsyncMock()
+    bot.send_photo.return_value.message_id = 112
+    row = {
+        "item_name": "Chef Apron",
+        "item_type": "wearable",
+        "supply": 100,
+        "sfl_price": 1,
+        "ingredients": None,
+        "start_at": datetime.now(timezone.utc) + timedelta(hours=1),
+    }
+    pool = FakeAuctionPool(row, buff_rows=[_buff_row("+20% к прибыли", "+20% profit")])
+
+    await send_reminder(bot, pool, "auction-3")
+
+    text = bot.send_photo.await_args.kwargs["caption"]
+    assert "⚡ Бонус: +20% к прибыли" in text
+
+
+async def test_send_reminder_includes_debuff_line(monkeypatch):
+    _patch_notify_chat_id(monkeypatch, 555)
+
+    bot = AsyncMock()
+    bot.send_photo.return_value.message_id = 114
+    row = {
+        "item_name": "Devil Wings",
+        "item_type": "wearable",
+        "supply": 100,
+        "sfl_price": 1,
+        "ingredients": None,
+        "start_at": datetime.now(timezone.utc) + timedelta(hours=1),
+    }
+    pool = FakeAuctionPool(
+        row,
+        buff_rows=[_buff_row("-50% к скорости", "-50% speed", is_debuff=True)],
+    )
+
+    await send_reminder(bot, pool, "auction-5")
+
+    text = bot.send_photo.await_args.kwargs["caption"]
+    assert "⛔ Штраф: -50% к скорости" in text
+
+
+async def test_send_reminder_skips_effects_for_pets(monkeypatch):
+    _patch_notify_chat_id(monkeypatch, 555)
+
+    bot = AsyncMock()
+    bot.send_photo.return_value.message_id = 115
+    row = {
+        "item_name": "Pet",
+        "item_type": "nft",
+        "supply": 50,
+        "sfl_price": 1,
+        "ingredients": None,
+        "start_at": datetime.now(timezone.utc) + timedelta(hours=1),
+    }
+    pool = FakeAuctionPool(row)
+
+    await send_reminder(bot, pool, "auction-6")
+
+    text = bot.send_photo.await_args.kwargs["caption"]
+    assert "Бонус" not in text
+    assert "Штраф" not in text
+    assert "Декор" not in text
+
+
+async def test_send_reminder_marks_decor_when_no_buffs(monkeypatch):
+    _patch_notify_chat_id(monkeypatch, 555)
+
+    bot = AsyncMock()
+    bot.send_photo.return_value.message_id = 113
+    row = {
+        "item_name": "Corn Onesie",
+        "item_type": "wearable",
+        "supply": 100,
+        "sfl_price": 1,
+        "ingredients": None,
+        "start_at": datetime.now(timezone.utc) + timedelta(hours=1),
+    }
+    pool = FakeAuctionPool(row)
+
+    await send_reminder(bot, pool, "auction-4")
+
+    text = bot.send_photo.await_args.kwargs["caption"]
+    assert "🎀 Декор — бонусов нет" in text
 
 
 async def test_send_reminder_appends_flavor_line_when_available(monkeypatch):
@@ -245,15 +367,19 @@ async def test_send_started_sends_photo_and_records(monkeypatch):
 
 
 class FakeResultsPool:
-    def __init__(self, row, sprite_row=None):
+    def __init__(self, row, sprite_row=None, buff_rows=None):
         self._row = row
         self._sprite_row = sprite_row
+        self._buff_rows = buff_rows or []
         self.executed = []
 
     async def fetchrow(self, query, *args):
         if "sfl_items" in query:
             return self._sprite_row
         return self._row
+
+    async def fetch(self, query, *args):
+        return self._buff_rows
 
     async def execute(self, query, *args):
         self.executed.append((query, args))

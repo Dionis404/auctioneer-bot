@@ -26,6 +26,7 @@ def _make_config(**overrides) -> Config:
         database_url="postgresql://x",
         alert_chat_id=1,
         notify_chat_id=999,
+        notify_topic_id=None,
         admin_ids=[42],
     )
     base.update(overrides)
@@ -40,14 +41,18 @@ def _make_message(user_id: int = 42) -> MagicMock:
 
 
 class FakePool:
-    def __init__(self, row, sprite_row=None):
+    def __init__(self, row, sprite_row=None, buff_rows=None):
         self._row = row
         self._sprite_row = sprite_row
+        self._buff_rows = buff_rows or []
 
     async def fetchrow(self, query, *args):
         if "sfl_items" in query:
             return self._sprite_row
         return self._row
+
+    async def fetch(self, query, *args):
+        return self._buff_rows
 
 
 async def test_rejects_non_admin():

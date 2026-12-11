@@ -12,7 +12,7 @@ from aiogram.types import BufferedInputFile, Message
 from asyncpg import Pool
 
 from app.image_compose import ASSETS_DIR, LOCAL_SPRITE_PREFIX, render_item_on_background
-from app.images import get_item_image
+from app.images import get_item_effects, get_item_image
 from app.llm_flavor import generate_flavor_line
 
 logger = logging.getLogger(__name__)
@@ -30,7 +30,12 @@ def _as_photo_input(image_url: str) -> str | BufferedInputFile:
 
 
 async def send_with_image_preview(
-    bot: Bot, chat_id: int, text: str, image_url: str, background_key: str
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    image_url: str,
+    background_key: str,
+    message_thread_id: int | None = None,
 ) -> Message:
     photo: str | BufferedInputFile = _as_photo_input(image_url)
     try:
@@ -47,14 +52,20 @@ async def send_with_image_preview(
             photo=photo,
             caption=text,
             show_caption_above_media=True,
+            message_thread_id=message_thread_id,
         )
 
-    await bot.send_message(chat_id, text)
-    return await bot.send_photo(chat_id, photo=photo)
+    await bot.send_message(chat_id, text, message_thread_id=message_thread_id)
+    return await bot.send_photo(chat_id, photo=photo, message_thread_id=message_thread_id)
 
 
 def _notify_chat_id() -> int | None:
     raw = os.getenv("NOTIFY_CHAT_ID")
+    return int(raw) if raw else None
+
+
+def _notify_topic_id() -> int | None:
+    raw = os.getenv("NOTIFY_TOPIC_ID")
     return int(raw) if raw else None
 
 
@@ -90,6 +101,33 @@ def _coerce_jsonb(value):
         except (TypeError, ValueError):
             return None
     return value
+
+
+# Pets and Buds are self-explanatory lot types — skip the effects block for them.
+EFFECTS_EXEMPT_ITEM_TYPES = {"nft"}
+EFFECTS_EXEMPT_ITEM_NAMES = {"pet", "bud", "buds"}
+
+
+def format_item_effects(
+    item_name: str, item_type: str, buffs: list[str], debuffs: list[str]
+) -> str:
+    """Caption lines describing the item's effects, or marking it as decor.
+
+    Returns an empty string for exempt items (pets, buds).
+    """
+    if (
+        item_type in EFFECTS_EXEMPT_ITEM_TYPES
+        or item_name.strip().lower() in EFFECTS_EXEMPT_ITEM_NAMES
+    ):
+        return ""
+    lines = []
+    if buffs:
+        lines.append("⚡ Бонус: " + "; ".join(buffs))
+    if debuffs:
+        lines.append("⛔ Штраф: " + "; ".join(debuffs))
+    if not lines:
+        lines.append("🎀 Декор — бонусов нет")
+    return "\n".join(lines)
 
 
 def format_bid(sfl_price, ingredients) -> str:
@@ -147,6 +185,8 @@ async def send_reminder(
         )
         return
 
+    notify_topic_id = _notify_topic_id()
+
     row = await pool.fetchrow(
         """
         SELECT item_name, item_type, supply, sfl_price, ingredients, start_at
@@ -160,20 +200,29 @@ async def send_reminder(
 
     item_name = row["item_name"]
     item_type = row["item_type"]
+    buffs, debuffs = await get_item_effects(pool, item_name, item_type)
+    effects = format_item_effects(item_name, item_type, buffs, debuffs)
 
-    text = (
-        f"⏰ <b>{item_name}</b> ({item_type})\n\n"
-        f"Через час старт аукциона!\n\n"
-        f"💰 {format_bid(row['sfl_price'], row['ingredients'])}\n"
-        f"🎟 Лотов: {row['supply']}\n\n"
-        f"🕑 Начало: {format_msk_time(row['start_at'])}"
-    )
+    lines = [
+        f"⏰ <b>{item_name}</b> ({item_type})",
+        "",
+        "Через час старт аукциона!",
+        "",
+        f"💰 {format_bid(row['sfl_price'], row['ingredients'])}",
+        f"🎟 Лотов: {row['supply']}",
+    ]
+    if effects:
+        lines.append(effects)
+    lines += ["", f"🕑 Начало: {format_msk_time(row['start_at'])}"]
+    text = "\n".join(lines)
     text = await _with_flavor(
         text, routerai_api_key, f"Через час стартует аукцион на {item_name}."
     )
 
     image_url = await get_item_image(pool, item_name, item_type)
-    message = await send_with_image_preview(bot, notify_chat_id, text, image_url, auction_id)
+    message = await send_with_image_preview(
+        bot, notify_chat_id, text, image_url, auction_id, message_thread_id=notify_topic_id
+    )
 
     await pool.execute(
         """
@@ -198,6 +247,8 @@ async def send_started(
         )
         return
 
+    notify_topic_id = _notify_topic_id()
+
     row = await pool.fetchrow(
         "SELECT item_name, item_type, end_at FROM auctions WHERE auction_id = $1",
         auction_id,
@@ -208,17 +259,25 @@ async def send_started(
 
     item_name = row["item_name"]
     item_type = row["item_type"]
+    buffs, debuffs = await get_item_effects(pool, item_name, item_type)
+    effects = format_item_effects(item_name, item_type, buffs, debuffs)
 
-    text = (
-        f"🔨 <b>{item_name}</b>\n\n"
-        f"Аукцион стартовал! Успей сделать ставку."
-    )
+    lines = [
+        f"🔨 <b>{item_name}</b>",
+        "",
+        "Аукцион стартовал! Успей сделать ставку.",
+    ]
+    if effects:
+        lines += ["", effects]
+    text = "\n".join(lines)
     text = await _with_flavor(
         text, routerai_api_key, f"Аукцион на {item_name} только что стартовал."
     )
 
     image_url = await get_item_image(pool, item_name, item_type)
-    message = await send_with_image_preview(bot, notify_chat_id, text, image_url, auction_id)
+    message = await send_with_image_preview(
+        bot, notify_chat_id, text, image_url, auction_id, message_thread_id=notify_topic_id
+    )
 
     await pool.execute(
         """
@@ -234,14 +293,16 @@ async def send_started(
 
 async def send_results_notification(
     bot: Bot, pool: Pool, auction_id: str, routerai_api_key: str | None = None
-) -> None:
+) -> bool:
     notify_chat_id = _notify_chat_id()
     if notify_chat_id is None:
         logger.warning(
             "NOTIFY_CHAT_ID is not configured, dropping results notification for auction_id=%s",
             auction_id,
         )
-        return
+        return True
+
+    notify_topic_id = _notify_topic_id()
 
     row = await pool.fetchrow(
         """
@@ -249,29 +310,43 @@ async def send_results_notification(
         FROM auction_results r
         JOIN auctions a ON a.auction_id = r.auction_id
         WHERE r.auction_id = $1
+          AND r.participant_count IS NOT NULL
+          AND r.leaderboard IS NOT NULL
         """,
         auction_id,
     )
     if row is None:
         logger.warning("send_results_notification: results not found: %s", auction_id)
-        return
+        return False
 
     item_name = row["item_name"]
     item_type = row["item_type"]
+    buffs, debuffs = await get_item_effects(pool, item_name, item_type)
+    effects = format_item_effects(item_name, item_type, buffs, debuffs)
 
-    text = (
-        f"{random_results_headline()}\n\n"
-        f"<b>{item_name}</b>\n\n"
-        f"👥 Участников: {row['participant_count']}\n\n"
-        f"🏆 Результаты:\n{format_top_and_last(row['leaderboard'])}"
-    )
+    lines = [
+        random_results_headline(),
+        "",
+        f"<b>{item_name}</b>",
+    ]
+    if effects:
+        lines.append(effects)
+    lines += [
+        "",
+        f"👥 Участников: {row['participant_count']}",
+        "",
+        f"🏆 Результаты:\n{format_top_and_last(row['leaderboard'])}",
+    ]
+    text = "\n".join(lines)
     text = await _with_flavor(
         text, routerai_api_key, f"Аукцион на {item_name} завершился."
     )
     text += f"\n\n{format_item_hashtag(item_name)}"
 
     image_url = await get_item_image(pool, item_name, item_type)
-    message = await send_with_image_preview(bot, notify_chat_id, text, image_url, auction_id)
+    message = await send_with_image_preview(
+        bot, notify_chat_id, text, image_url, auction_id, message_thread_id=notify_topic_id
+    )
 
     await pool.execute(
         """
@@ -282,6 +357,7 @@ async def send_results_notification(
         notify_chat_id,
         message.message_id,
     )
+    return True
 
 
 async def send_admin_alert(bot: Bot, admin_ids: list[int], text: str) -> None:

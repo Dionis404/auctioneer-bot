@@ -16,6 +16,7 @@ services:
       ROUTERAI_API_KEY: ${ROUTERAI_API_KEY}
       ALERT_CHAT_ID: ${ALERT_CHAT_ID}
       NOTIFY_CHAT_ID: ${NOTIFY_CHAT_ID}
+      NOTIFY_TOPIC_ID: ${NOTIFY_TOPIC_ID}
       ADMIN_IDS: ${ADMIN_IDS}
       SITE_IMAGE_BASE_URL: ${SITE_IMAGE_BASE_URL:-https://goblincodex.fun/sprites/}
       TZ: Europe/Moscow

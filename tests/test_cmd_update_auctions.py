@@ -13,6 +13,7 @@ def _make_config(**overrides) -> Config:
         database_url="postgresql://x",
         alert_chat_id=1,
         notify_chat_id=999,
+        notify_topic_id=None,
         admin_ids=[42],
     )
     base.update(overrides)
@@ -38,7 +39,7 @@ async def test_rejects_non_admin():
     message.answer.assert_not_called()
 
 
-async def test_rereads_schedule_from_db(monkeypatch):
+async def test_reports_database_schedule_summary(monkeypatch):
     message = _make_message()
     bot = AsyncMock()
     pool = object()
@@ -50,17 +51,14 @@ async def test_rereads_schedule_from_db(monkeypatch):
     monkeypatch.setattr(
         commands_module,
         "get_scheduler_summary",
-        lambda s: {"total": 726, "counts": {}, "next_run": None},
+        lambda scheduler: {"total": 726, "counts": {}, "next_run": None},
     )
 
     await cmd_update_auctions(message, bot, pool, scheduler, config)
 
     schedule_mock.assert_awaited_once_with(bot, pool, scheduler, config)
 
-    assert message.answer.await_count == 2
-    first_call_text = message.answer.await_args_list[0].args[0]
-    final_text = message.answer.await_args_list[1].args[0]
-    assert "🔄" in first_call_text
-    assert "✅ Расписание перечитано." in final_text
-    assert "Всего job'ов в шедулере: 726" in final_text
-    assert "sfl-collector" in final_text
+    message.answer.assert_awaited_once()
+    final_text = message.answer.await_args.args[0]
+    assert "из БД" in final_text
+    assert "726" in final_text

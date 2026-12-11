@@ -22,6 +22,7 @@ def _make_config(**overrides) -> Config:
         database_url="postgresql://x",
         alert_chat_id=1,
         notify_chat_id=999,
+        notify_topic_id=None,
         admin_ids=[42],
     )
     base.update(overrides)

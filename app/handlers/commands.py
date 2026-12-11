@@ -8,10 +8,11 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from asyncpg import Pool
 
 from app.config import Config
-from app.images import get_item_image
+from app.images import get_item_effects, get_item_image
 from app.jobs.auctions import schedule_all_pending
 from app.jobs.notifications import (
     format_bid,
+    format_item_effects,
     format_msk_time,
     send_with_image_preview,
 )
@@ -24,7 +25,6 @@ router = Router(name="commands")
 JOB_PREFIXES = ("reminder_", "started_", "delete_")
 
 TEST_NOTIFICATION_TYPES = ("reminder", "started")
-
 
 def _is_admin(message: Message, config: Config) -> bool:
     return message.from_user is not None and message.from_user.id in config.admin_ids
@@ -82,51 +82,11 @@ async def cmd_update_auctions(
     if not _is_admin(message, config):
         return
 
-    await message.answer("🔄 Перечитываю расписание аукционов из БД...")
-
     await schedule_all_pending(bot, db_pool, scheduler, config)
-
     summary = get_scheduler_summary(scheduler)
     await message.answer(
-        "✅ Расписание перечитано.\n"
-        f"Всего job'ов в шедулере: {summary['total']}\n\n"
-        "Список аукционов и их результаты обновляет sfl-collector "
-        "(список — раз в сутки, результаты — каждые ~3 минуты после завершения)."
-    )
-
-
-@router.message(Command("backfill_results"))
-async def cmd_backfill_results(
-    message: Message,
-    bot: Bot,
-    db_pool: Pool,
-    config: Config,
-) -> None:
-    if not _is_admin(message, config):
-        return
-
-    rows = await db_pool.fetch(
-        """
-        SELECT a.auction_id
-        FROM auctions a
-        LEFT JOIN auction_results r ON r.auction_id = a.auction_id
-        WHERE a.end_at < now()
-          AND (
-              a.results_fetched = false
-              OR r.participant_count IS NULL
-              OR r.leaderboard IS NULL
-          )
-        """
-    )
-
-    if not rows:
-        await message.answer("Нет завершённых аукционов без результатов.")
-        return
-
-    await message.answer(
-        f"⏳ Не хватает результатов для {len(rows)} завершённых аукционов.\n"
-        "Их добирает sfl-collector (каждые ~3 минуты после завершения аукциона) — "
-        "ручная догрузка больше не нужна, результаты появятся сами."
+        "✅ Расписание обновлено по данным из БД.\n"
+        f"Всего job'ов в шедулере: {summary['total']}"
     )
 
 
@@ -155,20 +115,21 @@ async def cmd_next_auction(
 
     item_name = row["item_name"]
     item_type = row["item_type"]
+    buffs, debuffs = await get_item_effects(db_pool, item_name, item_type)
+    effects = format_item_effects(item_name, item_type, buffs, debuffs)
 
-    caption = (
-        "Ближайший аукцион\n\n"
-        "⏰ <b>{item_name}</b> ({item_type})\n\n"
-        "💰 {bid}\n"
-        "🎟 Лотов: {supply}\n\n"
-        "🕑 Начало: {start_at}"
-    ).format(
-        item_name=item_name,
-        item_type=item_type,
-        bid=format_bid(row["sfl_price"], row["ingredients"]),
-        supply=row["supply"],
-        start_at=format_msk_time(row["start_at"]),
-    )
+    lines = [
+        "Ближайший аукцион",
+        "",
+        f"⏰ <b>{item_name}</b> ({item_type})",
+        "",
+        f"💰 {format_bid(row['sfl_price'], row['ingredients'])}",
+        f"🎟 Лотов: {row['supply']}",
+    ]
+    if effects:
+        lines.append(effects)
+    lines += ["", f"🕑 Начало: {format_msk_time(row['start_at'])}"]
+    caption = "\n".join(lines)
 
     flavor_line = await generate_flavor_line(
         config.routerai_api_key, f"Ближайший аукцион на {item_name}."
@@ -180,10 +141,13 @@ async def cmd_next_auction(
     chat_id = message.chat.id
 
     try:
-        await send_with_image_preview(bot, chat_id, caption, image_url, item_name)
+        await send_with_image_preview(
+            bot, chat_id, caption, image_url, item_name,
+            message_thread_id=config.notify_topic_id,
+        )
     except Exception:
         logger.exception("next_auction: failed to send preview, falling back to text")
-        await bot.send_message(chat_id, caption)
+        await message.answer(caption)
 
 
 @router.message(Command("test_notification"))
@@ -224,29 +188,42 @@ async def cmd_test_notification(
 
     item_name = row["item_name"]
     item_type = row["item_type"]
+    buffs, debuffs = await get_item_effects(db_pool, item_name, item_type)
+    effects = format_item_effects(item_name, item_type, buffs, debuffs)
     image_url = await get_item_image(db_pool, item_name, item_type)
 
     if notification_type == "reminder":
         start_at = datetime.now(timezone.utc) + timedelta(hours=1)
-        caption = (
-            f"⏰ <b>{item_name}</b> ({item_type})\n\n"
-            f"Через час старт аукциона!\n\n"
-            f"💰 {format_bid(1, None)}\n"
-            f"🎟 Лотов: 50\n\n"
-            f"🕑 Начало: {format_msk_time(start_at)}"
-        )
+        lines = [
+            f"⏰ <b>{item_name}</b> ({item_type})",
+            "",
+            "Через час старт аукциона!",
+            "",
+            f"💰 {format_bid(1, None)}",
+            "🎟 Лотов: 50",
+        ]
+        if effects:
+            lines.append(effects)
+        lines += ["", f"🕑 Начало: {format_msk_time(start_at)}"]
     else:
-        caption = (
-            f"🔨 <b>{item_name}</b>\n\n"
-            f"Аукцион стартовал! Успей сделать ставку."
-        )
+        lines = [
+            f"🔨 <b>{item_name}</b>",
+            "",
+            "Аукцион стартовал! Успей сделать ставку.",
+        ]
+        if effects:
+            lines += ["", effects]
+    caption = "\n".join(lines)
 
     try:
         await send_with_image_preview(
-            bot, config.notify_chat_id, caption, image_url, item_name
+            bot, config.notify_chat_id, caption, image_url, item_name,
+            message_thread_id=config.notify_topic_id,
         )
     except Exception:
         logger.exception("test_notification: failed to send preview, falling back to text")
-        await bot.send_message(config.notify_chat_id, caption)
+        await bot.send_message(
+            config.notify_chat_id, caption, message_thread_id=config.notify_topic_id
+        )
 
     await message.answer(f"Тестовое уведомление '{notification_type}' отправлено.")

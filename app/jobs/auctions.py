@@ -44,9 +44,10 @@ async def schedule_all_pending(
     now = datetime.now(timezone.utc)
 
     rows = await pool.fetch(
-        "SELECT auction_id, start_at, end_at FROM auctions WHERE start_at > now()"
+        "SELECT auction_id, start_at, end_at FROM auctions "
+        "WHERE start_at > now() OR end_at > now()"
     )
-    logger.info(f"schedule_all_pending: found {len(rows)} future auctions")
+    logger.debug("schedule_all_pending: found %s pending auctions", len(rows))
 
     scheduled_count = 0
 
@@ -139,7 +140,11 @@ async def _results_ready(pool: Pool, auction_id: str) -> bool:
     """Результаты уже в БД (их положил sfl-collector)?"""
     return (
         await pool.fetchval(
-            "SELECT 1 FROM auction_results WHERE auction_id = $1", auction_id
+            """
+            SELECT 1 FROM auction_results WHERE auction_id = $1
+              AND participant_count IS NOT NULL AND leaderboard IS NOT NULL
+            """,
+            auction_id,
         )
         is not None
     )

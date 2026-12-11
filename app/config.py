@@ -24,8 +24,10 @@ class Config:
     telegram_bot_token: str
     database_url: str
 
+
     alert_chat_id: int | None
     notify_chat_id: int | None
+    notify_topic_id: int | None
     admin_ids: list[int] = field(default_factory=list)
 
     site_image_base_url: str = "https://goblincodex.fun/sprites/"
@@ -35,6 +37,7 @@ class Config:
 def load_config() -> Config:
     alert_chat_id = os.getenv("ALERT_CHAT_ID")
     notify_chat_id = os.getenv("NOTIFY_CHAT_ID")
+    notify_topic_id = os.getenv("NOTIFY_TOPIC_ID")
 
     return Config(
         telegram_bot_token=_require("TELEGRAM_BOT_TOKEN"),
@@ -42,6 +45,7 @@ def load_config() -> Config:
         routerai_api_key=os.getenv("ROUTERAI_API_KEY"),
         alert_chat_id=int(alert_chat_id) if alert_chat_id else None,
         notify_chat_id=int(notify_chat_id) if notify_chat_id else None,
+        notify_topic_id=int(notify_topic_id) if notify_topic_id else None,
         admin_ids=_parse_ids(os.getenv("ADMIN_IDS")),
         site_image_base_url=os.getenv(
             "SITE_IMAGE_BASE_URL", "https://goblincodex.fun/sprites/"

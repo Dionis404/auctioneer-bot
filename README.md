@@ -6,12 +6,9 @@ Sunflower Land по данным, уже накопленным в базе: н�
 APScheduler для планирования уведомлений и asyncpg для доступа к
 PostgreSQL.
 
-**В SFL API бот не ходит.** Список аукционов и их результаты собирает
-[sfl-collector](https://github.com/Dionis404/sfl-collector) в те же таблицы
-(`auctions`, `auction_results`, `item_total_supply` — схемы по-прежнему
-принадлежат этому репозиторию и применяются его миграциями). Бот раз в час
-перечитывает БД (`refresh_auctions_job`) и планирует уведомления; результаты
-подхватывает из `auction_results` по мере их появления.
+Бот читает аукционы и их результаты из общей PostgreSQL, которую наполняет
+`sfl-collector`. Укажите ту же БД в `DATABASE_URL`. Бот обновляет расписание
+каждую минуту и по команде `/update_auctions`.
 
 ## Стек
 
@@ -32,7 +29,8 @@ PostgreSQL.
 | `ROUTERAI_API_KEY` | Ключ [RouterAI](https://routerai.ru) для генерации живой фразы-комментария в уведомлениях (модель `google/gemini-2.5-flash-lite`). Необязателен — без него уведомления шлются обычным шаблонным текстом |
 | `ALERT_CHAT_ID` | Чат для `/next_auction` |
 | `NOTIFY_CHAT_ID` | Чат, куда шлются уведомления об аукционах (напоминания, старт, результаты) |
-| `ADMIN_IDS` | Telegram user id админов через запятую — им доступны `/status`, `/update_auctions`, `/next_auction`, `/backfill_results`, `/test_notification`, а также технические алерты в личку |
+| `NOTIFY_TOPIC_ID` | ID темы в `NOTIFY_CHAT_ID`. Если задан, бот отправляет уведомления и обрабатывает сообщения и команды только в этой теме |
+| `ADMIN_IDS` | Telegram user id админов через запятую — им доступны `/status`, `/update_auctions`, `/next_auction`, `/test_notification` |
 | `SITE_IMAGE_BASE_URL` | База для картинок предметов, по умолчанию `https://goblincodex.fun/sprites/` |
 
 ## Локальный запуск
@@ -54,16 +52,15 @@ PostgreSQL.
    ```
 
 При старте бот сам применяет миграции из `migrations/` и сразу запускает
-`refresh_auctions_job`, чтобы перечитать аукционы из БД и восстановить
+`refresh_auctions_job`, чтобы подтянуть текущие аукционы и восстановить
 расписание уведомлений.
 
 ## Команды бота
 
 - `/ping` — проверка живости.
 - `/status` — сводка по job'ам в шедулере (доступно админам).
-- `/update_auctions` — перечитать расписание аукционов из БД и пересобрать job'ы (админам). Список из SFL обновляет sfl-collector раз в сутки.
+- `/update_auctions` — вручную пересобрать расписание по данным из БД (админам).
 - `/next_auction` — отправить в текущий чат информацию о ближайшем предстоящем аукционе (админам).
-- `/backfill_results` — показать, скольким завершённым аукционам не хватает результатов; их добирает sfl-collector автоматически (админам).
 - `/test_notification [reminder|started]` — отправить тестовое уведомление в `NOTIFY_CHAT_ID` для проверки формата (админам).
 
 ## Docker / Portainer
