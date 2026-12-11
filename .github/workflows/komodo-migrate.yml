@@ -1,0 +1,59 @@
+name: Migrate auctioneer stack image
+on: workflow_dispatch
+permissions: {}
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    env:
+      KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
+      KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
+    steps:
+      - run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          def call(endpoint, action, params):
+              request = Request(
+                  f"https://panel.belitser.ru/{endpoint}",
+                  data=json.dumps({"type": action, "params": params}).encode(),
+                  headers={
+                      "Content-Type": "application/json",
+                      "X-Api-Key": os.environ["KOMODO_API_KEY"],
+                      "X-Api-Secret": os.environ["KOMODO_API_SECRET"],
+                  },
+              )
+              try:
+                  with urlopen(request, timeout=30) as response:
+                      return json.load(response)
+              except HTTPError as error:
+                  raise SystemExit(f"{action} failed: HTTP {error.code}")
+
+          stack_name = "auctioneer-bot"
+          stack = call("read", "GetStack", {"stack": stack_name})
+          files = stack["info"].get("remote_contents") or []
+          matches = [file for file in files if file["path"].split("/")[-1] == "docker-compose.yml"]
+          if len(matches) != 1 or not stack["config"].get("files_on_host"):
+              raise SystemExit("Expected one server-side docker-compose.yml")
+          compose = matches[0]
+          contents, count = re.subn(
+              r"(?m)^(  auctioneer-bot:[^\n]*\n(?:    #[^\n]*\n)*)    build: \.[ \t]*$",
+              r"\g<1>    image: ghcr.io/dionis404/auctioneer-bot:latest\n    pull_policy: always",
+              compose["contents"],
+          )
+          if count != 1:
+              raise SystemExit("Expected a single build: . in auctioneer-bot service")
+          update = call("write", "WriteStackFileContents", {
+              "stack": stack_name, "file_path": compose["path"], "contents": contents,
+          })
+          if not update.get("success"):
+              raise SystemExit("Komodo did not confirm the Compose write")
+          print("Compose write accepted")
+          update = call("execute", "DeployStack", {"stack": stack_name})
+          if not update.get("success"):
+              raise SystemExit("Komodo did not accept the deployment")
+          print("Deployment accepted")
+          PY
